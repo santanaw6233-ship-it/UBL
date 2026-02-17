@@ -1,0 +1,201 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+    <meta charset="UTF-8">
+    <title>Exploração Lunar Realista - Pro</title>
+    <style>
+        body { margin: 0; overflow: hidden; background: #000; font-family: 'Courier New', Courier, monospace; }
+        #visor {
+            position: absolute; top: 0; left: 0; width: 100%; height: 100%;
+            border: 40px solid rgba(20, 20, 25, 0.4); box-sizing: border-box;
+            box-shadow: inset 0 0 200px rgba(0, 150, 255, 0.15); pointer-events: none; z-index: 10;
+        }
+        #gui { 
+            position: absolute; top: 40px; left: 40px; color: #00e5ff; 
+            background: rgba(0,10,20,0.8); padding: 25px; 
+            border: 1px solid #00e5ff; border-radius: 4px; pointer-events: none; 
+            text-shadow: 0 0 10px #00e5ff;
+        }
+        #mira { 
+            position: absolute; top: 50%; left: 50%; width: 10px; height: 10px; 
+            border: 2px solid rgba(0,229,255,0.5); border-radius: 50%; transform: translate(-50%, -50%); 
+        }
+    </style>
+</head>
+<body>
+
+    <div id="visor"></div>
+    <div id="gui">
+        <b style="font-size: 1.4em;">LUNAR OS v2.4</b><hr>
+        • OXIGÊNIO: 94%<br>
+        • GRAVIDADE: 1.62 m/s²<br>
+        • RADIAÇÃO: NORMAL<br>
+        • DISTÂNCIA TERRA: 384k km<br><br>
+        <small>[Clique para iniciar]</small>
+    </div>
+    <div id="mira"></div>
+
+    <script type="importmap">
+        {
+            "imports": {
+                "three": "https://unpkg.com/three@0.160.0/build/three.module.js",
+                "three/addons/": "https://unpkg.com/three@0.160.0/examples/jsm/",
+                "cannon": "https://cdn.jsdelivr.net/npm/cannon-es@0.20.0/dist/cannon-es.js"
+            }
+        }
+    </script>
+
+    <script type="module">
+        import * as THREE from 'three';
+        import { PointerLockControls } from 'three/addons/controls/PointerLockControls.js';
+        import * as CANNON from 'cannon';
+
+        // --- CONFIGURAÇÃO CENA ---
+        const scene = new THREE.Scene();
+        const camera = new THREE.PerspectiveCamera(70, window.innerWidth / window.innerHeight, 0.1, 5000);
+        const renderer = new THREE.WebGLRenderer({ antialias: true });
+        renderer.setSize(window.innerWidth, window.innerHeight);
+        renderer.toneMapping = THREE.ReinhardToneMapping; // Melhora as luzes
+        document.body.appendChild(renderer.domElement);
+
+        const world = new CANNON.World();
+        world.gravity.set(0, -1.62, 0);
+
+        const textureLoader = new THREE.TextureLoader();
+
+        // --- CÉU E GALÁXIA ---
+        const skyGeo = new THREE.SphereGeometry(2500, 32, 32);
+        const skyMat = new THREE.MeshBasicMaterial({
+            map: textureLoader.load('https://threejs.org/examples/textures/planets/starmap_4k.jpg'),
+            side: THREE.BackSide
+        });
+        scene.add(new THREE.Mesh(skyGeo, skyMat));
+
+        // --- SOL ---
+        const sunLight = new THREE.DirectionalLight(0xffffff, 4);
+        sunLight.position.set(500, 300, -600);
+        scene.add(sunLight);
+
+        // --- SISTEMA SOLAR (Planetas Distantes) ---
+        function createPlanet(size, textureUrl, pos, rings = false) {
+            const geo = new THREE.SphereGeometry(size, 32, 32);
+            const mat = new THREE.MeshStandardMaterial({ map: textureLoader.load(textureUrl) });
+            const mesh = new THREE.Mesh(geo, mat);
+            mesh.position.set(pos.x, pos.y, pos.z);
+            scene.add(mesh);
+            
+            if(rings) {
+                const ringGeo = new THREE.RingGeometry(size * 1.4, size * 2.2, 64);
+                const ringMat = new THREE.MeshBasicMaterial({ color: 0x888888, side: THREE.DoubleSide, transparent: true, opacity: 0.5 });
+                const ring = new THREE.Mesh(ringGeo, ringMat);
+                ring.rotation.x = Math.PI / 2.5;
+                mesh.add(ring);
+            }
+            return mesh;
+        }
+
+        const earth = createPlanet(20, 'https://threejs.org/examples/textures/planets/earth_atmos_2048.jpg', {x: -200, y: 150, z: -400});
+        const jupiter = createPlanet(40, 'https://threejs.org/examples/textures/planets/jupiter.jpg', {x: 600, y: 200, z: -800});
+        const saturn = createPlanet(30, 'https://threejs.org/examples/textures/planets/moon_1024.jpg', {x: -700, y: 100, z: -600}, true);
+
+        // --- CHÃO LUNAR REALISTA COM FÍSICA ---
+        const nx = 80, ny = 80;
+        const matrix = [];
+        for (let i = 0; i < nx; i++) {
+            matrix.push([]);
+            for (let j = 0; j < ny; j++) {
+                let h = Math.random() * 0.4; // Ruído de superfície
+                const distCenter = Math.sqrt(Math.pow(i-40, 2) + Math.pow(j-40, 2));
+                if(distCenter < 12) h -= 5; // Cratera principal
+                matrix[i].push(h);
+            }
+        }
+
+        const hfShape = new CANNON.Heightfield(matrix, { elementSize: 12 });
+        const groundBody = new CANNON.Body({ mass: 0 });
+        groundBody.addShape(hfShape);
+        groundBody.quaternion.setFromEuler(-Math.PI / 2, 0, 0);
+        groundBody.position.set(-480, 0, 480);
+        world.addBody(groundBody);
+
+        const groundGeo = new THREE.PlaneGeometry(960, 960, nx - 1, ny - 1);
+        groundGeo.rotateX(-Math.PI / 2);
+        
+        // Atualiza geometria visual com os dados da física
+        const posAttr = groundGeo.attributes.position;
+        for (let i = 0, j = 0; i < posAttr.count; i++) {
+            const row = Math.floor(i / nx);
+            const col = i % nx;
+            posAttr.setY(i, matrix[col][ny - 1 - row]);
+        }
+        groundGeo.computeVertexNormals();
+
+        const moonTexture = textureLoader.load('https://threejs.org/examples/textures/planets/moon_1024.jpg');
+        moonTexture.wrapS = moonTexture.wrapT = THREE.RepeatWrapping;
+        moonTexture.repeat.set(16, 16);
+
+        const groundMat = new THREE.MeshStandardMaterial({ 
+            map: moonTexture, 
+            roughness: 0.9, 
+            metalness: 0.1,
+            bumpMap: moonTexture,
+            bumpScale: 0.5
+        });
+        const ground = new THREE.Mesh(groundGeo, groundMat);
+        scene.add(ground);
+
+        // --- JOGADOR ---
+        const playerBody = new CANNON.Body({ mass: 70, shape: new CANNON.Sphere(1.5) });
+        playerBody.position.set(0, 15, 0);
+        world.addBody(playerBody);
+
+        const controls = new PointerLockControls(camera, document.body);
+        document.addEventListener('click', () => controls.lock());
+
+        // --- LOOP DE ANIMAÇÃO ---
+        const keys = {};
+        document.onkeydown = (e) => keys[e.code] = true;
+        document.onkeyup = (e) => keys[e.code] = false;
+
+        function update() {
+            world.step(1/60);
+            camera.position.copy(playerBody.position);
+            camera.position.y += 1.8;
+
+            const moveDir = new THREE.Vector3();
+            if (keys['KeyW']) moveDir.z = 1;
+            if (keys['KeyS']) moveDir.z = -1;
+            if (keys['KeyA']) moveDir.x = -1;
+            if (keys['KeyD']) moveDir.x = 1;
+
+            moveDir.applyQuaternion(camera.quaternion);
+            moveDir.y = 0;
+            moveDir.normalize();
+
+            playerBody.velocity.x = moveDir.x * 12;
+            playerBody.velocity.z = moveDir.z * 12;
+
+            if (keys['Space'] && Math.abs(playerBody.velocity.y) < 0.1) {
+                playerBody.velocity.y = 8;
+            }
+            
+            // Rotação sutil dos astros
+            earth.rotation.y += 0.001;
+            jupiter.rotation.y += 0.0005;
+        }
+
+        function animate() {
+            requestAnimationFrame(animate);
+            if (controls.isLocked) update();
+            renderer.render(scene, camera);
+        }
+        animate();
+
+        window.addEventListener('resize', () => {
+            camera.aspect = window.innerWidth / window.innerHeight;
+            camera.updateProjectionMatrix();
+            renderer.setSize(window.innerWidth, window.innerHeight);
+        });
+    </script>
+</body>
+</html>
